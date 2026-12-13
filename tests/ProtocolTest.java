@@ -18,6 +18,12 @@ public class ProtocolTest {
         check(Protocol.valid(Protocol.QUERY));
         check(Protocol.valid(Protocol.OFF));
         check(Protocol.valid(Protocol.ON));
-        System.out.println("14 protocol checks passed; one captured response, synthetic mute response.");
+        check(Protocol.valid(Protocol.HEARTBEAT));
+        java.util.Calendar utc=java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"));
+        utc.clear();utc.set(2026,11,13,20,58,18);
+        byte[] clock=Protocol.syncTime(utc);
+        check(Protocol.valid(clock));
+        check(Protocol.hex(clock).startsWith("7B41000C2242011A0C0D143A12"));
+        System.out.println("17 protocol checks passed; one captured response, synthetic mute response.");
     }
 }

@@ -11,6 +11,19 @@ final class Protocol {
     // CMBLERequest.changeBleMode(true): mode 01 00, length 08 and CRC16.
     static final byte[] INIT = bytes("7B4100087458010100AB5D7D");
     static final byte[] REALTIME = bytes("7B41000740440200FC3E7D");
+    // Dedicated heartbeat is present in Honeywell CMBLERequest. Its use here is experimental.
+    static final byte[] HEARTBEAT = bytes("7B41000624010178227D");
+    static byte[] syncTime(java.util.Calendar utc) {
+        byte[] b=bytes("7B41000C22420100000000000000007D");
+        b[7]=(byte)(utc.get(java.util.Calendar.YEAR)%100);
+        b[8]=(byte)(utc.get(java.util.Calendar.MONTH)+1);
+        b[9]=(byte)utc.get(java.util.Calendar.DAY_OF_MONTH);
+        b[10]=(byte)utc.get(java.util.Calendar.HOUR_OF_DAY);
+        b[11]=(byte)utc.get(java.util.Calendar.MINUTE);
+        b[12]=(byte)utc.get(java.util.Calendar.SECOND);
+        int c=crc16(b,13);b[13]=(byte)(c>>8);b[14]=(byte)c;
+        return b;
+    }
     static int crc16(byte[] b,int length) {
         int crc=0;
         for(int i=0;i<length;i++) { crc^=(b[i]&255)<<8; for(int j=0;j<8;j++) crc=((crc<<1)^((crc&0x8000)!=0?0x8005:0))&0xffff; }
