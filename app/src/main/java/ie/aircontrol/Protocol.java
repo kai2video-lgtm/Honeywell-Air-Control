@@ -8,8 +8,21 @@ final class Protocol {
     static final byte[] OFF = bytes("7B410009264301000000AB637D");
     static final byte[] ON = bytes("7B4100092643010000012B667D");
     static final byte[] QUERY = bytes("7B4100072623010009C07D");
+    // CMBLERequest.changeBleMode(true): mode 01 00, length 08 and CRC16.
+    static final byte[] INIT = bytes("7B4100087458010100AB5D7D");
+    static final byte[] REALTIME = bytes("7B41000740440200FC3E7D");
+    static int crc16(byte[] b,int length) {
+        int crc=0;
+        for(int i=0;i<length;i++) { crc^=(b[i]&255)<<8; for(int j=0;j<8;j++) crc=((crc<<1)^((crc&0x8000)!=0?0x8005:0))&0xffff; }
+        return crc;
+    }
+    static boolean valid(byte[] b) {
+        if(b==null||b.length<9||b[0]!=0x7b||b[1]!=0x41||b[b.length-1]!=0x7d) return false;
+        int n=(b[2]&255)*256+(b[3]&255);
+        return n+4==b.length && crc16(b,b.length-3)==(((b[b.length-3]&255)<<8)|(b[b.length-2]&255));
+    }
     static byte[] bytes(String s) { byte[] b=new byte[s.length()/2]; for(int i=0;i<b.length;i++) b[i]=(byte)Integer.parseInt(s.substring(i*2,i*2+2),16); return b; }
     static String hex(byte[] b) { StringBuilder s=new StringBuilder(); for(byte v:b) s.append(String.format(java.util.Locale.ROOT,"%02X",v&255)); return s.toString(); }
     // Honeywell DeviceSettingPresenter parses command at offset 4 and state at offset 9.
-    static int soundState(byte[] b) { if(b==null || b.length<13 || b[0]!=0x7b || b[b.length-1]!=0x7d || b[4]!=0x27 || b[5]!=0x23) return -1; return b[9]==0?0:b[9]==1?1:-1; }
+    static int soundState(byte[] b) { if(!valid(b) || b.length!=13 || b[4]!=0x27 || b[5]!=0x23) return -1; return b[9]==0?0:b[9]==1?1:-1; }
 }

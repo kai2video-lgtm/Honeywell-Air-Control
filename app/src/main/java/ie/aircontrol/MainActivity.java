@@ -23,7 +23,7 @@ public class MainActivity extends Activity {
     private BluetoothLeScanner scanner;
     private BluetoothGatt gatt;
     private BluetoothGattCharacteristic tx;
-    private boolean ready, scanning, busy, ru;
+    private boolean ready, scanning, busy, ru, initialized;
     private int expected = -1, phase = 0, generation = 0;
     private TextView connection, sound, detail, log, language;
     private Button scan, disconnect, off, on, query;
@@ -43,7 +43,7 @@ public class MainActivity extends Activity {
     private void build(){
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackgroundColor(BG);LinearLayout root=column();root.setPadding(dp(20),dp(20),dp(20),dp(24));scroll.addView(root);setContentView(scroll);
         language=text(ru?"English":"Русский",14,GREEN);language.setGravity(Gravity.END);language.setPadding(0,0,0,dp(8));language.setOnClickListener(v->{closeConnection();ru=!ru;getPreferences(0).edit().putBoolean("ru",ru).apply();build();});add(root,language,0);
-        TextView title=text("Honeywell\nAir Control",30,WHITE);title.setTypeface(null,Typeface.BOLD);add(root,title,0);add(root,text("HTRAM-V1-W  /  Bluetooth LE",14,MUTED),7);
+        TextView title=text("Honeywell\nAir Control",30,WHITE);title.setTypeface(null,Typeface.BOLD);add(root,title,0);add(root,text("HTRAM-V1-W  /  Bluetooth LE  /  v0.1.1",14,MUTED),7);
         LinearLayout c=panel();add(root,c,22);add(c,text(tr("УСТРОЙСТВО","DEVICE"),12,GREEN),0);connection=text(tr("Не подключено","Not connected"),19,WHITE);add(c,connection,8);
         scan=button(tr("Найти датчик","Find monitor"),true,this::startScan);add(c,scan,12);devices=column();add(c,devices,4);disconnect=button(tr("Отключиться","Disconnect"),false,()->{closeConnection();connection.setText(tr("Не подключено","Not connected"));});add(c,disconnect,4);
         LinearLayout s=panel();add(root,s,16);add(s,text(tr("ЗВУКОВОЙ СИГНАЛ ДАТЧИКА","MONITOR AUDIBLE ALARM"),12,GREEN),0);sound=text(tr("Состояние неизвестно","State unknown"),25,WHITE);sound.setTypeface(null,Typeface.BOLD);add(s,sound,12);detail=text(tr("Подключись к датчику, чтобы прочитать настройку.","Connect to read the current setting."),14,MUTED);add(s,detail,8);
@@ -76,18 +76,41 @@ public class MainActivity extends Activity {
     private final BluetoothGattCallback callback=new BluetoothGattCallback(){
         @Override public void onConnectionStateChange(BluetoothGatt g,int status,int state){h.post(()->{if(g!=gatt)return;record("Connection status="+status+" state="+state);if(status!=0||state==BluetoothProfile.STATE_DISCONNECTED){fail(tr("Соединение прервано","Disconnected")+" ("+status+")");}else if(state==BluetoothProfile.STATE_CONNECTED){connection.setText(tr("Подключено. Проверка сервиса…","Connected. Checking service…"));if(!g.discoverServices())fail(tr("Ошибка обнаружения сервисов","Service discovery failed"));}});}
         @Override public void onServicesDiscovered(BluetoothGatt g,int status){h.post(()->{if(g!=gatt)return;if(status!=0){fail("GATT discovery: "+status);return;}BluetoothGattService svc=g.getService(Protocol.SERVICE);if(svc==null){fail(tr("Это не поддерживаемый датчик","Unsupported device"));return;}tx=svc.getCharacteristic(Protocol.WRITE);BluetoothGattCharacteristic rx=svc.getCharacteristic(Protocol.NOTIFY);if(tx==null||rx==null||(tx.getProperties()&BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE)==0){fail(tr("Не найдены нужные характеристики","Required characteristics unavailable"));return;}BluetoothGattDescriptor d=rx.getDescriptor(Protocol.CCCD);boolean notify=(rx.getProperties()&BluetoothGattCharacteristic.PROPERTY_NOTIFY)!=0;if(d==null||(!notify&&(rx.getProperties()&BluetoothGattCharacteristic.PROPERTY_INDICATE)==0)||!g.setCharacteristicNotification(rx,true)){fail(tr("Не удалось включить уведомления","Cannot enable notifications"));return;}byte[] v=notify?BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE:BluetoothGattDescriptor.ENABLE_INDICATION_VALUE;boolean ok;if(Build.VERSION.SDK_INT>=33)ok=g.writeDescriptor(d,v)==BluetoothStatusCodes.SUCCESS;else{d.setValue(v);ok=g.writeDescriptor(d);}if(!ok)fail(tr("Ошибка подписки","Subscription failed"));});}
-        @Override public void onDescriptorWrite(BluetoothGatt g,BluetoothGattDescriptor d,int status){h.post(()->{if(g!=gatt||!Protocol.CCCD.equals(d.getUuid()))return;if(status!=0){fail(tr("Ошибка подписки","Subscription failed")+" "+status);return;}ready=true;connection.setText(tr("Датчик подключён","Monitor connected"));record("Notifications enabled");updateButtons();command(-1);});}
-        @Override public void onCharacteristicWrite(BluetoothGatt g,BluetoothGattCharacteristic c,int status){h.post(()->{if(g!=gatt||!Protocol.WRITE.equals(c.getUuid()))return;record("Write status="+status);if(!busy)return;if(status!=0){unknown(tr("Ошибка отправки","Write failed")+" "+status);return;}if(phase==1){phase=2;int gen=generation;h.postDelayed(()->{if(gen==generation&&busy&&phase==2)sendQuery();},500);}});}
+        @Override public void onDescriptorWrite(BluetoothGatt g,BluetoothGattDescriptor d,int status){h.post(()->{if(g!=gatt||!Protocol.CCCD.equals(d.getUuid()))return;if(status!=0){fail(tr("Ошибка подписки","Subscription failed")+" "+status);return;}record("Notifications enabled; initializing BLE mode");beginSession();});}
+        @Override public void onCharacteristicWrite(BluetoothGatt g,BluetoothGattCharacteristic c,int status){h.post(()->{if(g!=gatt||!Protocol.WRITE.equals(c.getUuid()))return;record("Write status="+status);if(!busy)return;if(status!=0){fail(tr("Ошибка отправки","Write failed")+" "+status);return;}
+            int gen=generation, op=operation;
+            if(phase==10){phase=11;h.postDelayed(()->{if(gen==generation&&op==operation&&busy&&phase==11)send(Protocol.REALTIME);},250);}
+            else if(phase==11){phase=13;h.postDelayed(()->{if(gen==generation&&op==operation&&busy&&phase==13){initialized=true;ready=true;busy=false;connection.setText(tr("Датчик подключён","Monitor connected"));record("BLE session initialized; polling enabled");command(-1);schedulePoll();}},250);}
+            else if(phase==1){phase=2;h.postDelayed(()->{if(gen==generation&&op==operation&&busy&&phase==2)sendQuery();},800);}
+            else if(phase==12){phase=0;busy=false;updateButtons();}});}
         @Override public void onCharacteristicChanged(BluetoothGatt g,BluetoothGattCharacteristic c,byte[] value){byte[] b=value.clone();h.post(()->receive(g,c,b));}
         @Override public void onCharacteristicChanged(BluetoothGatt g,BluetoothGattCharacteristic c){byte[] b=c.getValue();if(b!=null){byte[] copy=b.clone();h.post(()->receive(g,c,copy));}}
     };
     private void command(int desired){if(!ready||busy)return;busy=true;expected=desired;phase=desired<0?3:1;sound.setTextColor(WHITE);sound.setText(tr("Проверка…","Checking…"));detail.setText(tr("Ожидание ответа датчика","Waiting for monitor response"));updateButtons();int gen=generation;int op=++operation;h.postDelayed(()->{if(generation==gen&&operation==op&&busy){fail(tr("Нет подтверждения. Подключись снова.","No confirmation. Reconnect and retry."));}},12000);if(desired<0)sendQuery();else send(desired==0?Protocol.OFF:Protocol.ON);}
     private int operation=0;
+    private void beginSession(){
+        ready=false;initialized=false;busy=true;phase=10;
+        connection.setText(tr("Инициализация Bluetooth…","Initializing Bluetooth…"));
+        updateButtons();
+        int gen=generation,op=++operation;
+        h.postDelayed(()->{if(gen==generation&&op==operation&&!initialized)fail(tr("Ошибка инициализации","Initialization timeout"));},6000);
+        send(Protocol.INIT);
+    }
+    private final Runnable pollTask=new Runnable(){@Override public void run(){
+        if(!ready||!initialized||gatt==null)return;
+        if(!busy){
+            busy=true;phase=12;int gen=generation,op=++operation;
+            updateButtons();send(Protocol.REALTIME);
+            h.postDelayed(()->{if(gen==generation&&op==operation&&busy&&phase==12)fail(tr("Нет подтверждения записи","Polling write timeout"));},3000);
+        }
+        schedulePoll();
+    }};
+    private void schedulePoll(){h.removeCallbacks(pollTask);if(ready&&initialized)h.postDelayed(pollTask,1500);}
     private void sendQuery(){phase=3;send(Protocol.QUERY);}
-    private void send(byte[] b){if(gatt==null||tx==null){unknown(tr("Нет соединения","Not connected"));return;}record("TX "+Protocol.hex(b));try{boolean ok;if(Build.VERSION.SDK_INT>=33)ok=gatt.writeCharacteristic(tx,b,BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)==BluetoothStatusCodes.SUCCESS;else{tx.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE);tx.setValue(b);ok=gatt.writeCharacteristic(tx);}if(!ok)unknown(tr("Команда не отправлена","Command not sent"));}catch(Exception e){record(e.toString());unknown(tr("Ошибка отправки","Write error"));}}
+    private void send(byte[] b){if(gatt==null||tx==null){unknown(tr("Нет соединения","Not connected"));return;}record("TX "+Protocol.hex(b));try{boolean ok;if(Build.VERSION.SDK_INT>=33)ok=gatt.writeCharacteristic(tx,b,BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)==BluetoothStatusCodes.SUCCESS;else{tx.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE);tx.setValue(b);ok=gatt.writeCharacteristic(tx);}if(!ok)fail(tr("Команда не отправлена","Command not sent"));}catch(Exception e){record(e.toString());fail(tr("Ошибка отправки","Write error"));}}
     private void receive(BluetoothGatt g,BluetoothGattCharacteristic c,byte[] b){if(g!=gatt||!Protocol.NOTIFY.equals(c.getUuid()))return;record("RX "+Protocol.hex(b));int value=Protocol.soundState(b);if(value<0||!busy||phase!=3)return;int target=expected;busy=false;phase=0;expected=-1;sound.setText(value==0?tr("Звук отключён","Alarm muted"):tr("Звук включён","Alarm enabled"));sound.setTextColor(GREEN);detail.setText(target>=0&&value!=target?tr("Датчик не подтвердил нужную настройку.","Monitor reported a different state."):tr("Подтверждено ответом датчика.","Confirmed by monitor response."));updateButtons();}
     private void unknown(String msg){busy=false;phase=0;expected=-1;sound.setTextColor(WHITE);sound.setText(tr("Состояние неизвестно","State unknown"));detail.setText(msg);record(msg);updateButtons();}
     private void fail(String msg){closeConnection();connection.setText(msg);detail.setText(tr("Подключись снова для проверки.","Reconnect to verify."));record(msg);}
-    private void closeConnection(){generation++;operation++;stopScan();ready=false;busy=false;phase=0;expected=-1;tx=null;BluetoothGatt old=gatt;gatt=null;if(old!=null)try{old.disconnect();old.close();}catch(Exception ignored){}if(sound!=null)unknown(tr("Нет соединения","Not connected"));updateButtons();}
+    private void closeConnection(){generation++;operation++;h.removeCallbacks(pollTask);stopScan();ready=false;initialized=false;busy=false;phase=0;expected=-1;tx=null;BluetoothGatt old=gatt;gatt=null;if(old!=null)try{old.disconnect();old.close();}catch(Exception ignored){}if(sound!=null)unknown(tr("Нет соединения","Not connected"));updateButtons();}
     @Override protected void onDestroy(){closeConnection();h.removeCallbacksAndMessages(null);super.onDestroy();}
 }
